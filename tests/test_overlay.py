@@ -42,6 +42,7 @@ def test_it_never_takes_focus(overlay):
 
 def test_clicks_pass_straight_through_it(overlay):
     assert overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    assert overlay.windowFlags() & Qt.WindowType.WindowTransparentForInput
 
 
 def test_it_stays_above_the_window_being_dictated_into(overlay):
@@ -135,3 +136,26 @@ def test_window_title_is_what_the_kwin_placement_script_matches(overlay):
     from yada.ui.kwin_placement import OVERLAY_TITLE
 
     assert overlay.windowTitle() == OVERLAY_TITLE
+
+
+def test_live_panel_brightens_only_under_pointer(overlay, monkeypatch):
+    from PySide6.QtCore import QPoint
+
+    monkeypatch.setattr("yada.ui.overlay.QGuiApplication.platformName", lambda: "xcb")
+    pointer = QPoint(-100, -100)
+    monkeypatch.setattr("yada.ui.overlay.QCursor.pos", lambda: pointer)
+    overlay.begin()
+    assert overlay.windowOpacity() == pytest.approx(0.1, abs=0.005)
+    pointer = overlay.frameGeometry().center()
+    overlay._update_opacity()
+    assert overlay.windowOpacity() == pytest.approx(0.8, abs=0.005)
+    pointer = QPoint(-100, -100)
+    overlay._update_opacity()
+    assert overlay.windowOpacity() == pytest.approx(0.1, abs=0.005)
+    overlay.report("Connection lost")
+    assert overlay.windowOpacity() == pytest.approx(0.8, abs=0.005)
+    assert not overlay._hover_timer.isActive()
+    overlay.begin()
+    assert overlay._hover_timer.isActive()
+    overlay.dismiss()
+    assert not overlay._hover_timer.isActive()

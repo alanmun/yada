@@ -8,7 +8,10 @@ For Windows and Linux: Lives in the system tray on Windows 11 and KDE Plasma.
 
 Have more to say? Press the shortcut to record again immediately, even while the previous
 dictation is still transcribing or cleaning up. Results are delivered in the order you
-recorded them. The listening panel shows when earlier dictations are still finishing.
+recorded them. Hover over the faint listening bubble to read the live transcript or see
+whether earlier dictations are still finishing. Clicks pass through to the app underneath.
+To hide it completely, uncheck **Show the live transcript bubble** under
+**Settings → System → Notifications**. Live transcription still works with the bubble off.
 
 ```
 Ctrl+Shift+;  ──▶  🔴 recording  ──▶  Ctrl+Shift+;  ──▶  ♪ transcript  ──▶  ♪ cleaned up

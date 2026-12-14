@@ -33,11 +33,15 @@ PLUGIN_NAME = "yada-overlay-placement"
 
 # Matched by the script; the overlay sets this as its window title.
 OVERLAY_TITLE = "yada live overlay"
+ALERT_TITLE = "yada overlay warning"
+IDLE_OPACITY = 0.10
+READABLE_OPACITY = 0.80
 
 SCRIPT = """
 const TITLE = %(title)s;
+const ALERT = %(alert)s;
 function isOverlay(w) {
-    return w && w.resourceClass === "yada" && w.caption === TITLE;
+    return w && w.resourceClass === "yada" && (w.caption === TITLE || w.caption === ALERT);
 }
 function place(w) {
     const area = workspace.clientArea(
@@ -55,8 +59,19 @@ function track(w) {
     w.skipTaskbar = true;
     w.skipSwitcher = true;
     w.skipPager = true;
+    // A click-through Wayland client cannot track the pointer outside its input region.
+    function updateOpacity() {
+        const p = workspace.cursorPos;
+        const g = w.frameGeometry;
+        const over = p.x >= g.x && p.x < g.x + g.width && p.y >= g.y && p.y < g.y + g.height;
+        w.opacity = over || w.caption === ALERT ? %(readable)s : %(idle)s;
+    }
     place(w);
-    w.frameGeometryChanged.connect(function () { place(w); });
+    updateOpacity();
+    w.frameGeometryChanged.connect(function () { place(w); updateOpacity(); });
+    w.captionChanged.connect(updateOpacity);
+    workspace.cursorPosChanged.connect(updateOpacity);
+    w.closed.connect(function () { workspace.cursorPosChanged.disconnect(updateOpacity); });
 }
 workspace.windowAdded.connect(track);
 workspace.windowList().forEach(track);
@@ -85,7 +100,12 @@ def kde_wayland_session() -> bool:
 def script_source() -> str:
     import json
 
-    return SCRIPT % {"title": json.dumps(OVERLAY_TITLE)}
+    return SCRIPT % {
+        "title": json.dumps(OVERLAY_TITLE),
+        "alert": json.dumps(ALERT_TITLE),
+        "idle": IDLE_OPACITY,
+        "readable": READABLE_OPACITY,
+    }
 
 
 def _script_path() -> Path:

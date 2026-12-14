@@ -1063,13 +1063,12 @@ class SettingsWindow(QWidget):
 
         notice_box = QGroupBox("Notifications")
         notice_layout = QVBoxLayout(notice_box)
-        self.show_overlay = QCheckBox("Show the live transcript while I dictate")
+        self.show_overlay = QCheckBox("Show the live transcript bubble")
         notice_layout.addWidget(self.show_overlay)
         notice_layout.addWidget(
             hint(
-                "A small panel near the bottom of the screen showing words as they are "
-                "transcribed, and why if they are not. It never takes focus and clicks pass "
-                "straight through it."
+                "Hover over the faint bubble to read your words. Clicks pass through it. "
+                "Turn it off to hide the bubble completely, even when transcribing live."
             )
         )
         self.keep_recordings = QSpinBox()

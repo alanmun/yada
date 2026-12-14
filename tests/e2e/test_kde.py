@@ -53,8 +53,10 @@ workspace.windowAdded.connect(function (w) {
     workspace.activeWindow = w;
     w.closed.connect(function () { report("overlay-closed"); });
     const area = workspace.clientArea(KWin.PlacementArea, w.output, workspace.currentDesktop);
+    w.opacityChanged.connect(function () { report("opacity " + Math.round(100 * w.opacity)); });
     w.frameGeometryChanged.connect(function () {
         const g = w.frameGeometry;
+        report("opacity " + Math.round(100 * w.opacity));
         report("overlay " + Math.round(g.x) + " " + Math.round(g.y) + " " + Math.round(g.width)
             + " " + Math.round(g.height) + " area " + area.x + " " + area.y + " "
             + area.width + " " + area.height);
@@ -62,6 +64,7 @@ workspace.windowAdded.connect(function (w) {
 });
 """,
     )
+    preauthorize_remote_desktop()
     mark = len(reports.lines)
     proc = await asyncio.to_thread(
         run_yada,
@@ -74,6 +77,20 @@ workspace.windowAdded.connect(function (w) {
         "app = QApplication(sys.argv); app.setDesktopFileName('yada')\n"
         "o = LiveOverlay(); o.set_enabled(True); o.begin()\n"
         "QTimer.singleShot(800, lambda: o.set_partial('a longer line of live text ' * 3))\n"
+        "from yada.output import portal_paste as portal\n"
+        "portal.DEVICE_KEYBOARD = 2  # pointer in this private test session\n"
+        "async def move_pointer():\n"
+        "    session = portal._PortalSession()\n"
+        "    await session.establish()\n"
+        "    assert session.ready, session.error\n"
+        "    move = session._iface.call_notify_pointer_motion\n"
+        "    await move(session._handle, {}, -5000., -5000.)\n"
+        "    area = app.primaryScreen().geometry()\n"
+        "    # Bottom centre, inside the bubble just above its 6% bottom margin.\n"
+        "    await move(session._handle, {}, area.width() / 2, area.height() * .91)\n"
+        "    await asyncio.sleep(.15)\n"
+        "    await move(session._handle, {}, 0., -400.)\n"
+        "QTimer.singleShot(1200, lambda: asyncio.run(move_pointer()))\n"
         "QTimer.singleShot(2500, app.quit)\n"
         "app.exec()\n"
         "asyncio.run(kwin_placement.uninstall())\n",
@@ -82,6 +99,10 @@ workspace.windowAdded.connect(function (w) {
 
     placed = [line for line in reports.since(mark) if line.startswith("overlay ")]
     assert placed, f"KWin never reported the overlay; reports: {reports.since(mark)}"
+    opacity = [line for line in reports.since(mark) if line.startswith("opacity ")]
+    assert "opacity 80" in opacity, opacity
+    hover = opacity.index("opacity 80")
+    assert "opacity 10" in opacity[:hover] and opacity[-1] == "opacity 10", opacity
     x, y, w, h, _ax, ay, aw, ah = (
         int(n) for n in re.findall(r"-?\d+", placed[-1].replace("area", ""))
     )

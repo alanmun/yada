@@ -24,7 +24,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
-from .kwin_placement import OVERLAY_TITLE
+from .kwin_placement import ALERT_TITLE, IDLE_OPACITY, OVERLAY_TITLE, READABLE_OPACITY
 
 # How long the finished transcript stays on screen before the panel disappears.
 LINGER_MS = 2500
@@ -40,6 +40,7 @@ class LiveOverlay(QWidget):
             parent,
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowTransparentForInput
             | Qt.WindowType.Tool,
         )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
@@ -74,6 +75,11 @@ class LiveOverlay(QWidget):
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self.dismiss)
 
+        # A click-through window gets no enter/leave events. On Wayland the KWin
+        # script handles both pointer tracking and opacity in compositor coordinates.
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setInterval(80)
+        self._hover_timer.timeout.connect(self._update_opacity)
         self._enabled = True
 
     # -- configuration ------------------------------------------------------------------
@@ -87,6 +93,7 @@ class LiveOverlay(QWidget):
 
     def begin(self, status: str = "Listening…") -> None:
         self._hide_timer.stop()
+        self.setWindowTitle(OVERLAY_TITLE)
         self.status.setText(status)
         self.text.setText("")
         self._present()
@@ -106,11 +113,13 @@ class LiveOverlay(QWidget):
             self._present()
 
     def set_partial(self, text: str) -> None:
+        self.setWindowTitle(OVERLAY_TITLE)
         self.status.setText("Transcribing live…")
         self.text.setText(_tail(text))
         self._present()
 
     def finish(self, text: str, *, status: str = "Done") -> None:
+        self.setWindowTitle(ALERT_TITLE)
         self.status.setText(status)
         self.text.setText(_tail(text))
         self._present()
@@ -118,6 +127,7 @@ class LiveOverlay(QWidget):
 
     def report(self, message: str) -> None:
         """Show a problem, whether or not a dictation is in progress."""
+        self.setWindowTitle(ALERT_TITLE)
         self.status.setText("yada")
         self.text.setText(_tail(message))
         self._present()
@@ -125,6 +135,7 @@ class LiveOverlay(QWidget):
 
     def dismiss(self) -> None:
         self._hide_timer.stop()
+        self._hover_timer.stop()
         self.hide()
 
     # -- placement and painting ---------------------------------------------------------
@@ -134,10 +145,22 @@ class LiveOverlay(QWidget):
             return
         self.adjustSize()
         self._reposition()
+        if not QGuiApplication.platformName().startswith("wayland"):
+            if self.windowTitle() == ALERT_TITLE:
+                self._hover_timer.stop()
+                self.setWindowOpacity(READABLE_OPACITY)
+            else:
+                self._update_opacity()
+                if not self._hover_timer.isActive():
+                    self._hover_timer.start()
         if not self.isVisible():
             self.show()
         self.raise_()
         self.update()
+
+    def _update_opacity(self) -> None:
+        over = self.frameGeometry().contains(QCursor.pos())
+        self.setWindowOpacity(READABLE_OPACITY if over else IDLE_OPACITY)
 
     def _reposition(self) -> None:
         """Bottom-centre of whichever screen the pointer is on.
