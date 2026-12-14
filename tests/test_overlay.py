@@ -1,13 +1,4 @@
-"""The live transcript panel.
-
-It exists because "transcribe while I speak" previously had no visible effect at all: the
-session emitted a partial on every delta and nothing was connected to it.
-
-Both of its hard constraints are about staying out of the way, and both are asserted here,
-because getting either wrong breaks the app rather than the panel: yada pastes into whatever
-window you were using, so taking focus would break pasting, and being clickable would put a
-box over whatever you were about to click.
-"""
+"""The draggable live transcript must leave keyboard focus in the paste target."""
 
 from __future__ import annotations
 
@@ -40,9 +31,30 @@ def test_it_never_takes_focus(overlay):
     assert overlay.windowFlags() & Qt.WindowType.Tool
 
 
-def test_clicks_pass_straight_through_it(overlay):
-    assert overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-    assert overlay.windowFlags() & Qt.WindowType.WindowTransparentForInput
+def test_drag_from_text_sticks_across_updates_and_dictations(overlay, qapp):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+
+    assert overlay.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
+    assert not overlay.windowFlags() & Qt.WindowType.WindowTransparentForInput
+    overlay.begin()
+    overlay.set_pending(1)
+    overlay.set_partial("drag me")
+    qapp.processEvents()
+    for label in (overlay.status, overlay.text, overlay.pending):
+        assert overlay.childAt(label.geometry().center()) is None
+    start = overlay.text.geometry().center()
+    delta = QPoint(-80, -120)
+    expected = overlay.pos() + delta
+    QTest.mousePress(overlay, Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(overlay, start + delta)
+    QTest.mouseRelease(overlay, Qt.MouseButton.LeftButton, pos=start)
+    assert overlay.pos() == expected
+    overlay.set_partial("more words " * 25)
+    assert overlay.pos() == expected
+    overlay.dismiss()
+    overlay.begin()
+    assert overlay.pos() == expected
 
 
 def test_it_stays_above_the_window_being_dictated_into(overlay):

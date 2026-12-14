@@ -77,6 +77,7 @@ workspace.windowAdded.connect(function (w) {
         "app = QApplication(sys.argv); app.setDesktopFileName('yada')\n"
         "o = LiveOverlay(); o.set_enabled(True); o.begin()\n"
         "QTimer.singleShot(800, lambda: o.set_partial('a longer line of live text ' * 3))\n"
+        "import threading\n"
         "from yada.output import portal_paste as portal\n"
         "portal.DEVICE_KEYBOARD = 2  # pointer in this private test session\n"
         "async def move_pointer():\n"
@@ -85,12 +86,20 @@ workspace.windowAdded.connect(function (w) {
         "    assert session.ready, session.error\n"
         "    move = session._iface.call_notify_pointer_motion\n"
         "    await move(session._handle, {}, -5000., -5000.)\n"
-        "    area = app.primaryScreen().geometry()\n"
+        "    button = session._iface.call_notify_pointer_button\n"
         "    # Bottom centre, inside the bubble just above its 6% bottom margin.\n"
         "    await move(session._handle, {}, area.width() / 2, area.height() * .91)\n"
         "    await asyncio.sleep(.15)\n"
+        "    await button(session._handle, {}, 0x110, 1)  # BTN_LEFT\n"
+        "    await asyncio.sleep(.15)\n"
+        "    await move(session._handle, {}, -200., -220.)\n"
+        "    await asyncio.sleep(.15)\n"
+        "    await button(session._handle, {}, 0x110, 0)\n"
         "    await move(session._handle, {}, 0., -400.)\n"
-        "QTimer.singleShot(1200, lambda: asyncio.run(move_pointer()))\n"
+        "area = app.primaryScreen().geometry()\n"
+        "worker = threading.Thread(target=lambda: asyncio.run(move_pointer()))\n"
+        "QTimer.singleShot(1000, worker.start)\n"
+        "QTimer.singleShot(2100, lambda: o.set_partial('more words ' * 28))\n"
         "QTimer.singleShot(2500, app.quit)\n"
         "app.exec()\n"
         "asyncio.run(kwin_placement.uninstall())\n",
@@ -104,10 +113,13 @@ workspace.windowAdded.connect(function (w) {
     hover = opacity.index("opacity 80")
     assert "opacity 10" in opacity[:hover] and opacity[-1] == "opacity 10", opacity
     x, y, w, h, _ax, ay, aw, ah = (
-        int(n) for n in re.findall(r"-?\d+", placed[-1].replace("area", ""))
+        int(n) for n in re.findall(r"-?\d+", placed[0].replace("area", ""))
     )
     assert abs((x + w / 2) - aw / 2) <= 2, f"not horizontally centred: {placed[-1]}"
     assert y + h > ay + ah * 0.75, f"not near the bottom: {placed[-1]}"
+
+    final_x, final_y = map(int, placed[-1].split()[1:3])
+    assert final_x < x - 100 and final_y < y - 150, placed
 
     # What matters is focus while the overlay is still up -- that is when the paste
     # happens. Once it closes, KWin refocuses the target regardless.

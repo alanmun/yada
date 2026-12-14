@@ -1067,7 +1067,7 @@ class SettingsWindow(QWidget):
         notice_layout.addWidget(self.show_overlay)
         notice_layout.addWidget(
             hint(
-                "Hover over the faint bubble to read your words. Clicks pass through it. "
+                "Hover over the faint bubble to read your words. Drag anywhere on it to move it. "
                 "Turn it off to hide the bubble completely, even when transcribing live."
             )
         )

@@ -9,13 +9,8 @@ It also carries the reason when live transcription is not available, because tha
 went to a desktop notification and nowhere else, and notifications are off by default on
 Windows.
 
-Two constraints shape everything here:
-
-* **It must never take focus.** yada pastes into whichever window you were using, so a
-  panel that activated itself would break the one thing the app exists to do. Hence the
-  Tool window type, `WA_ShowWithoutActivating`, and a NoFocus policy.
-* **It must not be clickable furniture.** `WA_TransparentForMouseEvents` means clicks pass
-  straight through to whatever is underneath, so it can never be in the way.
+The whole panel is a drag handle. It must never take keyboard focus, since yada
+pastes into whichever window the user was typing in.
 """
 
 from __future__ import annotations
@@ -40,12 +35,12 @@ class LiveOverlay(QWidget):
             parent,
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.WindowTransparentForInput
+            | Qt.WindowType.WindowDoesNotAcceptFocus
             | Qt.WindowType.Tool,
         )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         # Never shown, but it is how KWin's placement script recognises this window: on
         # Wayland the compositor, not move(), decides where it goes. See kwin_placement.
@@ -75,8 +70,12 @@ class LiveOverlay(QWidget):
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self.dismiss)
 
-        # A click-through window gets no enter/leave events. On Wayland the KWin
-        # script handles both pointer tracking and opacity in compositor coordinates.
+        for label in (self.status, self.text, self.pending):
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._drag_offset = None
+        self._drop_position = None
+
+        # On Wayland the KWin script tracks opacity in compositor coordinates.
         self._hover_timer = QTimer(self)
         self._hover_timer.setInterval(80)
         self._hover_timer.timeout.connect(self._update_opacity)
@@ -136,9 +135,30 @@ class LiveOverlay(QWidget):
     def dismiss(self) -> None:
         self._hide_timer.stop()
         self._hover_timer.stop()
+        self._drag_offset = None
         self.hide()
 
     # -- placement and painting ---------------------------------------------------------
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return super().mousePressEvent(event)
+        if QGuiApplication.platformName().startswith("wayland"):
+            # Wayland only permits a compositor move initiated by a real press.
+            self.windowHandle().startSystemMove()
+        else:
+            self._drag_offset = event.globalPosition().toPoint() - self.pos()
+        event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self._drop_position = event.globalPosition().toPoint() - self._drag_offset
+            self.move(self._drop_position)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = None
+            self._reposition()
 
     def _present(self) -> None:
         if not self._enabled:
@@ -163,12 +183,18 @@ class LiveOverlay(QWidget):
         self.setWindowOpacity(READABLE_OPACITY if over else IDLE_OPACITY)
 
     def _reposition(self) -> None:
-        """Bottom-centre of whichever screen the pointer is on.
+        """Use the drag position, otherwise bottom-centre on the pointer screen.
 
         Following the pointer rather than the primary screen: on a multi-monitor desk the
         window being dictated into is the one being looked at.
         """
-        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        screen = None
+        if self._drop_position is not None:
+            screen = QGuiApplication.screenAt(self._drop_position + self.rect().center())
+            if screen is None:
+                self._drop_position = None
+        if screen is None:
+            screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         if screen is None:
             return
         available = screen.availableGeometry()
@@ -178,6 +204,11 @@ class LiveOverlay(QWidget):
         # Ignored on Wayland, where kwin_placement does the same sum inside KWin.
         x = available.center().x() - self.width() // 2
         y = available.bottom() - self.height() - max(24, int(available.height() * 0.06))
+        if self._drop_position is not None:
+            right = available.right() - self.width() + 1
+            bottom = available.bottom() - self.height() + 1
+            x = max(available.left(), min(self._drop_position.x(), right))
+            y = max(available.top(), min(self._drop_position.y(), bottom))
         self.move(x, y)
 
     def paintEvent(self, _event) -> None:

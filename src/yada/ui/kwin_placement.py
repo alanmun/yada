@@ -43,13 +43,23 @@ const ALERT = %(alert)s;
 function isOverlay(w) {
     return w && w.resourceClass === "yada" && (w.caption === TITLE || w.caption === ALERT);
 }
+// Remember a user placement until yada exits, including between dictations.
+let drop = null;
 function place(w) {
+    if (w.move) {
+        drop = {x: w.frameGeometry.x, y: w.frameGeometry.y, output: w.output.name};
+        return;
+    }
+    const screen = drop && workspace.screens.find(s => s.name === drop.output);
+    if (!screen) drop = null;
     const area = workspace.clientArea(
-        KWin.PlacementArea, workspace.activeScreen, workspace.currentDesktop);
+        KWin.PlacementArea, screen || workspace.activeScreen, workspace.currentDesktop);
     const g = w.frameGeometry;
     const margin = Math.max(24, Math.round(area.height * 0.06));
-    const x = Math.round(area.x + (area.width - g.width) / 2);
-    const y = Math.round(area.y + area.height - g.height - margin);
+    const x = drop ? Math.max(area.x, Math.min(drop.x, area.x + area.width - g.width))
+        : Math.round(area.x + (area.width - g.width) / 2);
+    const y = drop ? Math.max(area.y, Math.min(drop.y, area.y + area.height - g.height))
+        : Math.round(area.y + area.height - g.height - margin);
     if (Math.round(g.x) !== x || Math.round(g.y) !== y)
         w.frameGeometry = {x: x, y: y, width: g.width, height: g.height};
 }
@@ -59,7 +69,7 @@ function track(w) {
     w.skipTaskbar = true;
     w.skipSwitcher = true;
     w.skipPager = true;
-    // A click-through Wayland client cannot track the pointer outside its input region.
+    // Track hover even as the bubble changes size during dictation.
     function updateOpacity() {
         const p = workspace.cursorPos;
         const g = w.frameGeometry;
