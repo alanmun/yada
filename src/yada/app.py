@@ -197,6 +197,7 @@ class YadaApp(QObject):
                 chime=self.bridge.chime_requested.emit,
                 deliver=self.bridge.deliver_requested.emit,
                 recordings=self.recordings,
+                capture_first=True,
                 pending_changed=self.bridge.pending.emit,
             ),
         )

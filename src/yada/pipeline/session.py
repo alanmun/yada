@@ -25,6 +25,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import cache
 from typing import Protocol
 
 from ..audio import AudioCapture, AudioDeviceError, AudioTee, StreamSink, WavBuffer, peak_level
@@ -91,6 +92,7 @@ class SessionDeps:
     # Where finished recordings go, so a failed transcription can be retried instead of
     # repeated. None disables keeping any.
     recordings: RecordingStore | None = None
+    capture_first: bool = False
     pending_changed: Callable[[int], None] = lambda _count: None
 
 
@@ -126,6 +128,7 @@ class DictationSession:
     def __init__(self, loop: asyncio.AbstractEventLoop, deps: SessionDeps) -> None:
         self._loop = loop
         self._deps = deps
+        self._prepared: _DictationRun | None = None
         self._active: _DictationRun | None = None
         self._pending: dict[_DictationRun, asyncio.Task] = {}
         self._state = SessionState.IDLE
@@ -155,18 +158,33 @@ class DictationSession:
     def _new_run(self) -> _DictationRun:
         # Snapshot settings and providers so a later edit cannot change a queued dictation.
         settings = deepcopy(self._deps.settings())
-        transcriber = self._deps.transcriber()
+        # Resolve once, after capture starts for latency-sensitive callers.
+        transcriber = cache(self._deps.transcriber)
         events = _RunEvents(self)
         run = _DictationRun(self._loop, replace(
             self._deps,
             settings=lambda: settings,
-            transcriber=lambda: transcriber,
+            transcriber=transcriber,
             transformer=lambda: None,
             events=events,
         ))
         events.run = run
         run.store_lock = self._store_lock
         return run
+
+    def prepare_capture(self) -> bool:
+        """Buffer locally on the loop until toggle_async confirms or shutdown discards."""
+        if self._closing or self._active is not None:
+            return False
+        if self._prepared is None:
+            run = self._new_run()
+            try:
+                run.prepare_capture()
+            except AudioDeviceError as exc:
+                self._deps.events.on_error(str(exc))
+                return False
+            self._prepared = run
+        return True
 
     def toggle(self) -> None:
         """Thread-safe entry point for shortcuts, tray actions, and IPC."""
@@ -176,9 +194,17 @@ class DictationSession:
         if self._closing:
             return
         if self._active is None:
-            run = self._new_run()
+            if self._deps.capture_first and not self.prepare_capture():
+                return
+            run = self._prepared or self._new_run()
+            self._prepared = None
             self._active = run
-            await run._start()
+            try:
+                await run._start()
+            except BaseException:
+                self._active = None
+                await run.shutdown()
+                raise
             if run.state is SessionState.RECORDING:
                 # Provider/keyring setup for cleanup must not delay the listening chime.
                 transformer = self._deps.transformer()
@@ -235,6 +261,9 @@ class DictationSession:
     async def shutdown(self) -> None:
         self._closing = True
         runs = list(self._pending)
+        if self._prepared is not None:
+            runs.append(self._prepared)
+            self._prepared = None
         tasks = list(self._pending.values())
         if self._active is not None:
             self._active._stop_capture()
@@ -313,10 +342,26 @@ class _DictationRun:
 
     # -- recording ----------------------------------------------------------------------
 
-    async def _start(self) -> None:
+    def prepare_capture(self) -> None:
         settings = self._deps.settings()
+        self._buffer = WavBuffer()
+        self._tee = AudioTee()
+        self._tee.add(self._buffer.append)
+        # Queue initial frames locally, including those received during keyring access.
+        # No provider connection is made until the user confirms the recording.
+        if settings.transcription.prefer_streaming:
+            self._stream_sink = StreamSink(self._loop)
+            self._tee.add(self._stream_sink)
+        self._capture = AudioCapture(
+            self._tee, device=settings.audio.device, gain=settings.audio.input_gain,
+        )
+        self._capture.start()
+        self._started_at = time.monotonic()
+
+    async def _start(self) -> None:
         configured = self._deps.transcriber()
         if configured is None:
+            await self.shutdown()
             # Prefixed so the app can recognise this specific case and open Settings. A
             # tray notification is useless here: Windows 11 hides new tray icons behind
             # the overflow arrow, so pressing the shortcut looked like it did nothing at
@@ -328,49 +373,19 @@ class _DictationRun:
             return
         provider, opts = configured
 
-        self._buffer = WavBuffer()
-        self._tee = AudioTee()
-        self._tee.add(self._buffer.append)
-        self._partial = ""
-        self._stream_sink = None
-        self._stream_session = None
-
-        # Streaming is set up in two halves, and the order matters more than it looks.
-        #
-        # Opening the socket used to happen here, before the microphone: DNS, TLS, the
-        # websocket handshake and a `session.updated` round trip, measured at 0.3-1.3s and
-        # occasionally worse. Everything the user can perceive -- the state change and the
-        # listening chime -- waited behind it, so pressing the shortcut appeared to do
-        # nothing for up to three seconds. Worse than the lag: the microphone was not open
-        # yet, so anything said in that window was not merely missing from the live
-        # transcript, it was never recorded at all.
-        #
-        # So the sink is attached now and the socket is opened afterwards, in the
-        # background. The sink queues about twenty seconds of audio, which is ample cover
-        # for a connect, and the queued chunks are sent the moment the pump starts -- so
-        # the live transcript still begins at the first word.
-        streaming = settings.transcription.prefer_streaming and provider.capabilities().streaming
-        if streaming:
-            sink = StreamSink(self._loop)
-            self._stream_sink = sink
-            self._tee.add(sink)
-
-        self._capture = AudioCapture(
-            self._tee,
-            device=settings.audio.device,
-            gain=settings.audio.input_gain,
-        )
-        try:
-            self._capture.start()
-        except AudioDeviceError as exc:
-            await self._abort_stream()
-            self._capture = None
-            self._deps.events.on_error(str(exc))
-            return
-
+        if self._capture is None:
+            try:
+                self.prepare_capture()
+            except AudioDeviceError as exc:
+                self._capture = None
+                self._deps.events.on_error(str(exc))
+                return
+        streaming = self._stream_sink is not None and provider.capabilities().streaming
+        if not streaming:
+            self._detach_stream_sink(self._stream_sink)
+        assert self._capture is not None
         if self._capture.substitution:
             self._capture_warnings.append(self._capture.substitution)
-        self._started_at = time.monotonic()
         self._set_state(SessionState.RECORDING)
         # After the microphone is actually open, so the chime means "listening", not
         # "tried to listen". Nothing slower than that is allowed in front of it.

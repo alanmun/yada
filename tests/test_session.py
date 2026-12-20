@@ -1053,3 +1053,48 @@ async def test_already_queued_shortcuts_release_microphone_before_reopening(monk
     assert len(rec.finished) == 1
     assert rec.states.count(SessionState.RECORDING) == 2, "each recording resets the overlay"
     await sess.shutdown()
+
+
+async def test_capture_before_provider_lookup_preserves_first_frames(fake_audio):
+    sess, rec, _ = build(transcriber=FakeTranscriber())
+    sess._deps.capture_first = True
+    lookup = sess._deps.transcriber
+
+    def checked_lookup():
+        assert fake_audio.instances[-1].started
+        return lookup()
+
+    sess._deps.transcriber = checked_lookup
+    await sess.toggle_async()
+    assert sess._active._buffer.is_empty is False
+    await sess.toggle_async()
+    assert rec.finished[0].transcript == "batch text"
+
+
+async def test_unconfirmed_capture_stays_local(fake_audio):
+    sess, rec, _ = build(transcriber=FakeTranscriber())
+    sess.prepare_capture()
+    assert fake_audio.instances[-1].started
+    assert not rec.chimes
+    await sess.shutdown()
+    assert not fake_audio.instances[-1].started
+    assert not rec.finished
+
+
+async def test_prepared_capture_is_closed_on_missing_provider(fake_audio):
+    sess, rec, _ = build()
+    sess.prepare_capture()
+    await sess.toggle_async()
+    assert not fake_audio.instances[-1].started
+    assert rec.errors and not rec.chimes
+
+
+async def test_stream_includes_frames_before_confirmation(fake_audio):
+    stream = FakeStream()
+    sess, _, _ = build(transcriber=FakeTranscriber(streaming=True, stream=stream))
+    assert sess.prepare_capture()
+    await asyncio.sleep(0)
+    assert stream.fed == 0
+    await sess.toggle_async()
+    await sess.toggle_async()
+    assert stream.fed == 3 * len(PCM)
