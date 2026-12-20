@@ -97,6 +97,16 @@ _OPTIONAL_SESSION_FIELDS = ("delay", "keywords", "languages", "prompt")
 # One retry per optional field, plus one to spare.
 _MAX_FIELD_RETRIES = len(_OPTIONAL_SESSION_FIELDS) + 1
 
+# How long one address gets before the next is tried alongside it. Without this asyncio
+# tries each address in turn and waits for it to fail, so a network that advertises IPv6
+# and cannot route it spends a second per dead address before reaching IPv4. Measured on
+# such a machine: 2.3 s to open the socket, 0.3 s with this. RFC 8305's recommended value.
+_HAPPY_EYEBALLS_DELAY = 0.25
+
+# Sockets being closed after their transcript was already handed back. Held here only so
+# the tasks are not garbage-collected mid-close.
+_CLOSING: set[asyncio.Task] = set()
+
 
 def _error_fields(body: object) -> dict:
     if isinstance(body, dict) and isinstance(body.get("error"), dict):
@@ -330,6 +340,7 @@ class OpenAIRealtimeSession(StreamingSession):
                     url,
                     additional_headers=_auth_headers(self._api_key),
                     max_size=None,
+                    happy_eyeballs_delay=_HAPPY_EYEBALLS_DELAY,
                 )
             except Exception as exc:  # handshake failures vary by websockets version
                 raise ProviderError(
@@ -461,7 +472,10 @@ class OpenAIRealtimeSession(StreamingSession):
         try:
             text = await asyncio.wait_for(self._final, timeout=self._commit_timeout())
         finally:
-            await self._close()
+            # Not awaited. The transcript is complete the moment `completed` arrives, and
+            # the closing handshake that follows took a steady 2 s against the live API --
+            # two seconds of holding finished text back from the user to say goodbye.
+            self._close_soon()
         return TranscriptionResult(text=text.strip(), model=self._opts.model, provider=PROVIDER)
 
     def _commit_timeout(self) -> float:
@@ -472,18 +486,27 @@ class OpenAIRealtimeSession(StreamingSession):
         )
 
     async def abort(self) -> None:
-        await self._close()
+        # Same reasoning as finish(): what follows an abort is usually the upload
+        # fallback, and it should not wait for a socket nobody is going to use again.
+        self._close_soon()
+
+    def _close_soon(self) -> None:
+        """Close in the background. The session is unusable from this call onward."""
+        task = asyncio.get_running_loop().create_task(self._close())
+        _CLOSING.add(task)
+        task.add_done_callback(_CLOSING.discard)
 
     async def _close(self) -> None:
-        if self._reader:
-            self._reader.cancel()
+        # Detached before the first await, so nothing can feed a socket that is closing.
+        reader, self._reader = self._reader, None
+        ws, self._ws = self._ws, None
+        if reader:
+            reader.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await self._reader
-            self._reader = None
-        if self._ws is not None:
+                await reader
+        if ws is not None:
             with contextlib.suppress(Exception):
-                await self._ws.close()
-            self._ws = None
+                await ws.close()
 
 
 class OpenAITranscription(_OpenAIBase):

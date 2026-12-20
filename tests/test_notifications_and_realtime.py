@@ -249,6 +249,78 @@ def test_an_unrelated_error_is_not_retried_as_a_field_problem(monkeypatch):
     assert openai_provider._UNSUPPORTED_FIELDS == {}
 
 
+def test_the_transcript_does_not_wait_for_the_socket_to_close(monkeypatch):
+    """The text is complete when `completed` arrives; the goodbye is not part of it.
+
+    finish() awaited the websocket close before returning, and against the live API that
+    closing handshake takes a steady two seconds. Every dictation held its finished
+    transcript back for that long after the shortcut was pressed.
+    """
+    import asyncio
+    import json
+
+    from yada.providers import openai_provider
+
+    class SlowClosingSocket:
+        def __init__(self) -> None:
+            self.sent: list[dict] = []
+            self.close_started = False
+            self.closed = False
+            self.release = asyncio.Event()
+            self._inbox: asyncio.Queue[str] = asyncio.Queue()
+            self._inbox.put_nowait('{"type": "session.updated"}')
+
+        async def send(self, payload: str) -> None:
+            event = json.loads(payload)
+            self.sent.append(event)
+            if event["type"] == "input_audio_buffer.commit":
+                self._inbox.put_nowait(json.dumps({
+                    "type": "conversation.item.input_audio_transcription.completed",
+                    "transcript": "hello there",
+                }))
+
+        async def recv(self) -> str:
+            return await self._inbox.get()
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self) -> str:
+            return await self._inbox.get()
+
+        async def close(self) -> None:
+            self.close_started = True
+            await self.release.wait()
+            self.closed = True
+
+    connect_kwargs: dict = {}
+
+    async def scenario() -> None:
+        socket = SlowClosingSocket()
+
+        class FakeWebsockets:
+            async def connect(self, url, **kwargs):
+                connect_kwargs.update(kwargs)
+                return socket
+
+        monkeypatch.setitem(sys.modules, "websockets", FakeWebsockets())
+        session = openai_provider.OpenAIRealtimeSession(
+            "sk-test", TranscribeOptions(model="gpt-live-transcribe")
+        )
+        await session.connect()
+        result = await asyncio.wait_for(session.finish(), timeout=1.0)
+        assert result.text == "hello there"
+        assert not socket.closed, "the transcript came back before the close finished"
+        # The close still happens, just not in the user's way.
+        socket.release.set()
+        await asyncio.gather(*openai_provider._CLOSING)
+        assert socket.closed
+
+    asyncio.run(scenario())
+    # A network with dead IPv6 otherwise costs a second per address before IPv4 is tried.
+    assert connect_kwargs.get("happy_eyeballs_delay"), "addresses must be raced, not queued"
+
+
 # --------------------------------------------------------------------------------------
 # Settings must survive being hand-edited, and must never be silently replaced
 # --------------------------------------------------------------------------------------
