@@ -19,3 +19,6 @@ __pycache__/
 *.pem
 *.key
 credentials.json
+
+# Stray PyInstaller output copied to the repo root
+/yada/
