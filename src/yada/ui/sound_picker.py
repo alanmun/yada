@@ -282,12 +282,6 @@ class SoundLibraryEditor(QWidget):
             "No sounds of your own yet. Import a WAV, MP3, OGG, FLAC or M4A and it will "
             "appear in both pickers above."
         )
-        self._levels_hint = hint(
-            "Each sound keeps its own level, as a share of the chime volume above — so a "
-            "quiet recording and a loud one can be made to land the same. Moving one plays "
-            "it back at that level. Above 100% the audio itself is amplified, so how far a "
-            "slider goes depends on how much headroom that file has left."
-        )
 
         self.import_button = QPushButton("Import sound…")
         self.import_button.clicked.connect(self._on_import)
@@ -296,7 +290,6 @@ class SoundLibraryEditor(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._empty)
         layout.addLayout(self._rows)
-        layout.addWidget(self._levels_hint)
         row = QHBoxLayout()
         row.setContentsMargins(0, 4, 0, 0)
         row.addWidget(self.import_button)
@@ -314,7 +307,6 @@ class SoundLibraryEditor(QWidget):
 
         custom = sounds.custom_sounds()
         self._empty.setVisible(not custom)
-        self._levels_hint.setVisible(bool(custom))
         for sound in custom:
             self._rows.addWidget(self._build_row(sound))
 

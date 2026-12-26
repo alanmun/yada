@@ -64,6 +64,7 @@ from .widgets import (
     error_label,
     hint,
     labelled,
+    set_tip,
 )
 
 PASTE_MODES = [
@@ -139,17 +140,16 @@ def _recommendation_lines(spec) -> list[str]:
     """
     lines = []
     if spec.transcribes and spec.recommended_transcription:
-        lines.append(f"    \u2022 Transcription \u2014 {spec.recommended_transcription[0]}")
+        lines.append(f"\u2022 Transcription \u2014 {spec.recommended_transcription[0]}")
     if spec.transforms and spec.recommended_transform:
-        lines.append(f"    \u2022 Transform \u2014 {spec.recommended_transform[0]}")
+        lines.append(f"\u2022 Transform \u2014 {spec.recommended_transform[0]}")
     return lines
 
 
 _MIC_TEST_HELP = (
-    "Opens the microphone and shows what yada would hear, gain included. The bar "
-    "turns amber when the input is hot and red when it is clipping — clipping costs "
-    "accuracy, so back the gain off rather than pushing it up. Stops when this "
-    "window closes or a dictation starts."
+    "Shows what yada would hear, gain included. The bar turns amber when the input is "
+    "hot and red when it is clipping, which costs accuracy. Stops when this window "
+    "closes or a dictation starts."
 )
 
 
@@ -288,19 +288,20 @@ class SettingsWindow(QWidget):
         self.provider_chooser = QComboBox()
         for spec in SPECS.values():
             self.provider_chooser.addItem(spec.label, spec.id)
-        layout.addWidget(labelled("Provider", self.provider_chooser))
         layout.addWidget(
-            hint(
-                "Keys are shared between a source checkout and the installed app, so you "
-                "only enter them once. " + secrets.describe_store()
+            labelled(
+                "Provider",
+                self.provider_chooser,
+                tip=(
+                    "Which provider to set up here. Which one yada uses is chosen on the "
+                    "Transcribe and Transform tabs, so you can keep more than one key."
+                ),
             )
         )
-        layout.addWidget(
-            hint(
-                "This chooses which provider to set up. Which one yada actually uses is on "
-                "the Transcribe and Transform tabs, so you can keep more than one key."
-            )
-        )
+        if not secrets.keyring_available():
+            # Keys in a plain file is a downgrade, so it stays on the page. The keyring
+            # case is the normal one and is on the key field's tooltip.
+            layout.addWidget(hint(secrets.describe_store()))
 
         self._provider_pages = QStackedWidget()
         for spec in SPECS.values():
@@ -311,11 +312,7 @@ class SettingsWindow(QWidget):
         planned = QGroupBox("Not yet available")
         planned_layout = QVBoxLayout(planned)
         planned_layout.addWidget(
-            hint(
-                "yada's provider layer is designed for these; each is one file plus a registry "
-                "entry, with no changes to the recording pipeline:\n"
-                + "\n".join(f"    \u2022 {name} \u2014 {what}" for name, what in PLANNED.items())
-            )
+            hint("\n".join(f"\u2022 {name} \u2014 {what}" for name, what in PLANNED.items()))
         )
         layout.addWidget(planned)
         layout.addStretch(1)
@@ -328,7 +325,12 @@ class SettingsWindow(QWidget):
 
         field = QLineEdit()
         field.setPlaceholderText("Paste your API key — it saves itself")
-        field.setToolTip("Highlight a stored key to reveal and copy it.")
+        key_tip = "Highlight a stored key to reveal and copy it."
+        if secrets.keyring_available():
+            key_tip += " " + secrets.describe_store()
+        if spec.env_var:
+            key_tip += f"\n\n{spec.env_var} in the environment overrides whatever is stored here."
+        set_tip(field, key_tip)
         field.selectionChanged.connect(lambda pid=spec.id: self._reveal_key(pid))
         # textEdited, not textChanged: it fires only for user input, so loading a stored
         # key into the field cannot be mistaken for entering a new one and saved back over
@@ -366,14 +368,10 @@ class SettingsWindow(QWidget):
             capability.append("transcription")
         if spec.transforms:
             capability.append("transform")
-        form.addRow(hint(f"{spec.notes} Used for: {', '.join(capability)}."))
-
+        about = f"{spec.notes} Used for: {', '.join(capability)}."
         if picks := _recommendation_lines(spec):
-            form.addRow(hint("Recommended here:\n" + "\n".join(picks)))
-        if spec.env_var:
-            form.addRow(
-                hint(f"{spec.env_var} in the environment overrides whatever is stored here.")
-            )
+            about += "\n\nRecommended here:\n" + "\n".join(picks)
+        set_tip(box, about)
 
         holder_page = QWidget()
         page_layout = QVBoxLayout(holder_page)
@@ -509,15 +507,12 @@ class SettingsWindow(QWidget):
         )
 
         self.stt_streaming = QCheckBox("Transcribe while I speak, when the provider supports it")
-        layout.addWidget(self.stt_streaming)
-        layout.addWidget(
-            hint(
-                "With streaming, the text is ready the instant you stop talking. Providers "
-                "without a live connection (OpenRouter) transcribe after you stop instead — "
-                "the recording is always kept locally either way, so nothing is lost if the "
-                "connection drops mid-sentence."
-            )
+        set_tip(
+            self.stt_streaming,
+            "The text is ready the instant you stop talking. Providers without a live "
+            "connection (OpenRouter) transcribe after you stop instead.",
         )
+        layout.addWidget(self.stt_streaming)
 
         self.stt_delay = QComboBox()
         for value, label in [
@@ -532,20 +527,12 @@ class SettingsWindow(QWidget):
             labelled(
                 "Live transcription delay",
                 self.stt_delay,
-                tip="Sets the realtime session's `delay` field.",
-            )
-        )
-        layout.addWidget(
-            hint(
-                "This is the `delay` field on OpenAI's realtime transcription session.\n\n"
-                "It sets how much audio the model waits for before it transcribes a chunk. "
-                "Minimal emits text as soon as possible. Higher settings let the model hear "
-                "more of the surrounding audio first, which can correct words that only make "
-                "sense once you have finished the sentence — at the cost of the text "
-                "appearing later.\n\n"
-                "It affects live transcription only. It does nothing on the upload path, "
-                "and only some models accept it at all: yada leaves it out for the ones "
-                "that refuse it, which is what the note below reports."
+                tip=(
+                    "How much audio the model hears before it transcribes a chunk. Lower "
+                    "shows text sooner. Higher can correct words that only make sense once "
+                    "the sentence is finished.\n\n"
+                    "Live transcription only, and only on models that accept it."
+                ),
             )
         )
         self.stt_delay_note = hint("")
@@ -567,13 +554,8 @@ class SettingsWindow(QWidget):
 
         self.tf_enabled = QCheckBox("Enable transforms after each transcribe job completes")
         self.tf_enabled.toggled.connect(self._on_transform_toggled)
+        set_tip(self.tf_enabled, "A second chime sounds when the cleanup finishes.")
         layout.addWidget(self.tf_enabled)
-        layout.addWidget(
-            hint(
-                "A second chime sounds when the cleanup finishes, so the two stages are "
-                "distinguishable without looking."
-            )
-        )
 
         self.tf_body = QWidget()
         body = QVBoxLayout(self.tf_body)
@@ -634,12 +616,14 @@ class SettingsWindow(QWidget):
         self.prompt_preview.setReadOnly(True)
         self.prompt_preview.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.prompt_preview.setMinimumHeight(round(self.fontMetrics().height() * 9))
-        body.addWidget(labelled("Exactly what gets sent", self.prompt_preview))
         body.addWidget(
-            hint(
-                "Built from the steps and vocabulary above by the same code that builds the "
-                "real request, so it cannot drift from what is actually sent. It updates as "
-                "you type."
+            labelled(
+                "Exactly what gets sent",
+                self.prompt_preview,
+                tip=(
+                    "Built from your steps and vocabulary by the same code that builds the "
+                    "real request. Updates as you type."
+                ),
             )
         )
 
@@ -758,8 +742,9 @@ class SettingsWindow(QWidget):
         self.mic_test_requested.emit(active)
 
     def reset_mic_test_note(self) -> None:
-        """Back to the standing explanation, once a reason no longer applies."""
-        self.mic_test_note.setText(_MIC_TEST_HELP)
+        """Clear the reason a test was refused or stopped, once it no longer applies."""
+        self.mic_test_note.setText("")
+        self.mic_test_note.hide()
 
     def set_audio_level(self, level: float) -> None:
         self.level_meter.set_level(level)
@@ -770,6 +755,7 @@ class SettingsWindow(QWidget):
             self.mic_test.setChecked(False)  # toggled() releases the device
         if reason:
             self.mic_test_note.setText(reason)
+            self.mic_test_note.show()
 
     def _build_recordings(self) -> QWidget:
         self.recordings_pane = RecordingsPane()
@@ -810,17 +796,21 @@ class SettingsWindow(QWidget):
     def _build_vocabulary(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.addWidget(
-            hint(
-                "Names, jargon and acronyms that get misheard. These are sent to the "
-                "transcription model as literal vocabulary hints where the provider supports "
-                "it, which fixes the spelling while it is still listening — far more effective "
-                "than correcting it afterwards. They are also added to the Transform prompt as "
-                "a second line of defence."
-            )
-        )
         self.vocab_terms = StringListEditor(placeholder="e.g. Kubernetes")
-        layout.addWidget(labelled("Terms and their correct spellings", self.vocab_terms), 1)
+        layout.addWidget(
+            labelled(
+                "Terms and their correct spellings",
+                self.vocab_terms,
+                tip=(
+                    "Names, jargon and acronyms that get misheard. They are sent to the "
+                    "transcription model as vocabulary hints where the provider supports it, "
+                    "and added to the Transform prompt.\n\n"
+                    "For a spelling a model still gets wrong, add a Find and replace step on "
+                    "the Transform tab."
+                ),
+            ),
+            1,
+        )
 
         self.vocab_context = PromptEditor(
             "You can explain how you typically use yada here, which might make "
@@ -834,16 +824,9 @@ class SettingsWindow(QWidget):
                 "Expected languages",
                 self.vocab_languages,
                 tip=(
-                    "Tick any you actually speak into yada. Leave everything unticked to "
-                    "let the model detect the language itself — only worth setting if you "
-                    "mix languages in one recording."
+                    "Leave everything unticked to let the model detect the language. Only "
+                    "worth setting if you mix languages in one recording."
                 ),
-            )
-        )
-        layout.addWidget(
-            hint(
-                "Tip: for a spelling a model keeps getting wrong anyway, add a Find and replace "
-                "step on the Transform tab. It runs locally, costs nothing and cannot be ignored."
             )
         )
         return page
@@ -881,7 +864,19 @@ class SettingsWindow(QWidget):
         self.hotkey_backend.addItem("Automatic (recommended)", "auto")
         for value in available_backends():
             self.hotkey_backend.addItem(backend_labels.get(value, value), value)
-        layout.addWidget(labelled("How to register it", self.hotkey_backend))
+        layout.addWidget(
+            labelled(
+                "How to register it",
+                self.hotkey_backend,
+                tip=(
+                    "Registered with Windows directly, so it works from any application. If "
+                    "another program has already claimed the combination, the status below "
+                    "says so."
+                    if sys.platform == "win32"
+                    else ""
+                ),
+            )
+        )
 
         self.hotkey_status = QLabel("")
         self.hotkey_status.setWordWrap(True)
@@ -894,23 +889,13 @@ class SettingsWindow(QWidget):
         if sys.platform != "win32":
             self.copy_command = QPushButton("Copy the command to bind")
             self.copy_command.clicked.connect(self._copy_toggle_command)
+            set_tip(
+                self.copy_command,
+                "On Wayland, applications cannot grab keys, so yada asks the desktop to own "
+                "the shortcut. If that is unavailable, bind this command in System Settings "
+                "→ Shortcuts instead.",
+            )
             layout.addLayout(button_row(self.copy_command))
-            layout.addWidget(
-                hint(
-                    "On Wayland, applications are not allowed to grab keys. yada asks the "
-                    "desktop to own the shortcut; if that is unavailable, bind the command "
-                    "above in System Settings → Shortcuts and it will reach yada just as "
-                    "fast."
-                )
-            )
-        else:
-            layout.addWidget(
-                hint(
-                    "Registered with Windows directly, so it works from any application. "
-                    "If another program has already claimed the combination, the status "
-                    "above will say so."
-                )
-            )
         layout.addStretch(1)
         return page
 
@@ -955,33 +940,23 @@ class SettingsWindow(QWidget):
         self.theme_combo = QComboBox()
         for value in THEMES:
             self.theme_combo.addItem(THEME_LABELS[value], value)
+        set_tip(self.theme_combo, "'Match my desktop' follows your system light or dark theme.")
         appearance_layout.addWidget(self.theme_combo)
-        appearance_layout.addWidget(
-            hint("Applies immediately. 'Match my desktop' uses your system light or dark theme.")
-        )
         self.text_scale = QComboBox()
         for value in TEXT_SCALES:
             self.text_scale.addItem(TEXT_SCALE_LABELS[value], value)
-        appearance_layout.addWidget(labelled("Text size", self.text_scale))
         appearance_layout.addWidget(
-            hint(
-                "Scales every label, button and field together, relative to your system's "
-                "own UI font. Applies immediately."
-            )
+            labelled("Text size", self.text_scale, tip="Relative to your system's own UI font.")
         )
 
         self.start_on_login = QCheckBox("Start yada when I log in")
         appearance_layout.addWidget(self.start_on_login)
         self.start_minimized = QCheckBox("Start minimized to the system tray")
         appearance_layout.addWidget(self.start_minimized)
-        appearance_layout.addWidget(
-            hint(
-                "A dictation shortcut is only useful if yada is already running. Registered "
-                "by yada itself rather than by the installer, which keeps antivirus "
-                "heuristics calmer about a freshly installed program.\n\n"
-                "Starting minimized hides this window on launch. Logging in is always quiet "
-                "either way — a window appearing at every boot is nobody's intent."
-            )
+        set_tip(self.start_on_login, "The shortcut only works while yada is running.")
+        set_tip(
+            self.start_minimized,
+            "Hides this window when you start yada yourself. Starting at login never shows it.",
         )
         layout.addWidget(appearance)
 
@@ -1018,10 +993,7 @@ class SettingsWindow(QWidget):
             labelled(
                 "Input gain",
                 self.audio_gain,
-                tip=(
-                    "Only raise this if your microphone is genuinely quiet; clipping hurts "
-                    "accuracy."
-                ),
+                tip="Only raise this if your microphone is quiet. Clipping hurts accuracy.",
             )
         )
 
@@ -1036,8 +1008,13 @@ class SettingsWindow(QWidget):
         meter_row.addWidget(self.mic_test)
         meter_holder = QWidget()
         meter_holder.setLayout(meter_row)
+        set_tip(meter_holder, _MIC_TEST_HELP)
+        set_tip(self.mic_test, _MIC_TEST_HELP)
         layout.addWidget(meter_holder)
-        self.mic_test_note = hint(_MIC_TEST_HELP)
+        # Only ever a reason the test stopped or could not start. What the test does is on
+        # the tooltip, so with nothing to report this takes no room.
+        self.mic_test_note = hint("")
+        self.mic_test_note.hide()
         layout.addWidget(self.mic_test_note)
 
         paste_box = QGroupBox("Pasting")
@@ -1050,57 +1027,45 @@ class SettingsWindow(QWidget):
         paste_layout.addWidget(self.always_copy)
         self.append_newline = QCheckBox("End the text with a line break")
         paste_layout.addWidget(self.append_newline)
-        paste_layout.addWidget(
-            hint(
-                "What you dictated, followed by a new line — so a pasted transcript ends "
-                "cleanly instead of running into whatever you type next. The transcript "
-                "itself is unchanged."
-            )
+        set_tip(
+            self.append_newline,
+            "So a pasted transcript does not run into whatever you type next.",
         )
         backend = create_paste_backend()
-        paste_layout.addWidget(hint(backend.describe()))
+        if backend.name == "none":
+            # Pasting cannot work here, and why is not something to leave behind a hover.
+            paste_layout.addWidget(hint(backend.describe()))
+        else:
+            set_tip(self.paste_mode, backend.describe())
         layout.addWidget(paste_box)
 
         notice_box = QGroupBox("Notifications")
         notice_layout = QVBoxLayout(notice_box)
         self.show_overlay = QCheckBox("Show the live transcript bubble")
-        notice_layout.addWidget(self.show_overlay)
-        notice_layout.addWidget(
-            hint(
-                "Hover over the faint bubble to read your words. Drag anywhere on it to move it. "
-                "Turn it off to hide the bubble completely, even when transcribing live."
-            )
+        set_tip(
+            self.show_overlay,
+            "Hover over the faint bubble to read your words. Drag anywhere on it to move it.",
         )
+        notice_layout.addWidget(self.show_overlay)
         self.keep_recordings = QSpinBox()
         self.keep_recordings.setRange(0, 20)
         notice_layout.addWidget(
             labelled(
                 "Recordings to keep",
                 self.keep_recordings,
-                tip="0 keeps none, and deletes any already stored.",
-            )
-        )
-        notice_layout.addWidget(
-            hint(
-                "Audio of your recent dictations, kept on this machine so a transcription "
-                "that fails can be retried instead of repeated. They appear on the "
-                "Recordings tab, where you can play them, transcribe them again, or delete "
-                "them."
+                tip=(
+                    "Audio of your recent dictations, kept on this machine so a failed "
+                    "transcription can be retried from the Recordings tab.\n\n"
+                    "0 keeps none, and deletes any already stored."
+                ),
             )
         )
         self.show_notifications = QCheckBox("Show desktop notifications for problems")
-        notice_layout.addWidget(self.show_notifications)
-        notice_layout.addWidget(
-            hint(
-                (
-                    "These arrive as toasts in the corner of the screen. "
-                    if sys.platform == "win32"
-                    else ""
-                )
-                + "Warnings and errors appear on the tray icon's tooltip and in this "
-                "window either way."
-            )
+        set_tip(
+            self.show_notifications,
+            "Warnings and errors appear on the tray icon's tooltip and in this window either way.",
         )
+        notice_layout.addWidget(self.show_notifications)
         layout.addWidget(notice_box)
 
         chime_box = QGroupBox("Chimes")
@@ -1118,19 +1083,21 @@ class SettingsWindow(QWidget):
             lambda: self.preview_sound_requested.emit(self.chime_listening.current_sound())
         )
         chime_layout.addWidget(self.chime_volume)
-        chime_layout.addWidget(
-            hint(
-                "The three built-in sounds differ in shape, not just pitch — a single tap "
-                "when listening starts, a rising pair when the transcript lands, a falling "
-                "pair when the cleanup finishes — so the stages are distinguishable without "
-                "looking. Worth keeping that distinction if you use your own."
-            )
-        )
 
         self.sound_library = SoundLibraryEditor()
         self.sound_library.preview_requested.connect(self.preview_sound_requested.emit)
         self.sound_library.library_changed.connect(self._on_library_changed)
-        chime_layout.addWidget(labelled("Your own sounds", self.sound_library))
+        chime_layout.addWidget(
+            labelled(
+                "Your own sounds",
+                self.sound_library,
+                tip=(
+                    "The built-in sounds differ in shape (a single tap, a rising pair, a "
+                    "falling pair) so the stages can be told apart without looking. Worth "
+                    "keeping that if you use your own."
+                ),
+            )
+        )
         layout.addWidget(chime_box)
 
         # Last thing on the last tab: destructive, so it should take some scrolling to
@@ -1147,12 +1114,7 @@ class SettingsWindow(QWidget):
         reset_holder = QWidget()
         reset_holder.setLayout(reset_row)
         reset_layout.addWidget(reset_holder)
-        reset_layout.addWidget(
-            hint(
-                "Puts every setting on every tab back to how it started. Your API keys are "
-                "kept, and so are any sounds you added."
-            )
-        )
+        set_tip(self.reset_button, "Your API keys are kept, and so are any sounds you added.")
         layout.addWidget(reset_box)
 
         layout.addStretch(1)
@@ -1219,16 +1181,13 @@ class SettingsWindow(QWidget):
         layout.addWidget(labelled("Installed version", self.current_version_label))
 
         self.update_enabled = QCheckBox("Keep yada up to date automatically")
-        layout.addWidget(self.update_enabled)
-        layout.addWidget(
-            hint(
-                "New versions download and unpack quietly in the background while you work. "
-                "The next time yada starts it is already the new version — there is no "
-                "installer to sit through. Each release is checked against a signature before "
-                "it is ever run, and the previous version is kept so a bad release can be "
-                "rolled back."
-            )
+        set_tip(
+            self.update_enabled,
+            "New versions download in the background and take over the next time yada "
+            "starts. Each release is checked against a signature first, and the previous "
+            "version is kept in case one needs rolling back.",
         )
+        layout.addWidget(self.update_enabled)
         self.update_status = QLabel("No update check yet.")
         self.update_status.setWordWrap(True)
         layout.addWidget(labelled("Status", self.update_status))

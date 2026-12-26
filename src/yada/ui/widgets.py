@@ -12,6 +12,7 @@ Three ideas recur across the tabs and are worth factoring out:
 
 from __future__ import annotations
 
+import html
 from collections.abc import Callable, Iterable
 from typing import ClassVar
 
@@ -131,6 +132,20 @@ def _is_dark(colour: QColor) -> bool:
 def hint(text: str) -> QLabel:
     """Wrapped, dimmed explanatory text that is legible in either theme."""
     return HintLabel(text)
+
+
+def set_tip(widget: QWidget, text: str) -> None:
+    """Explanation shown when the pointer rests on `widget`, and nowhere else.
+
+    The settings window used to print every explanation under its control, which made each
+    tab a page of prose with a few controls in it. What a setting does belongs on hover;
+    only status, warnings and empty states stay on the page.
+
+    Wrapped as rich text because Qt lays a plain-text tooltip out on one line, however long
+    it is, and a rich-text one is word-wrapped.
+    """
+    body = html.escape(text, quote=False).replace("\n", "<br>")
+    widget.setToolTip(f"<qt>{body}</qt>" if text else "")
 
 
 def warning_label(text: str = "") -> QLabel:
@@ -474,7 +489,11 @@ class PromptEditor(QPlainTextEdit):
 
 
 def labelled(text: str, widget: QWidget, *, tip: str = "") -> QWidget:
-    """A caption above a widget, with an optional hint below."""
+    """A caption above a widget, with an optional explanation shown on hover.
+
+    The tooltip is set on the container, so it shows over the caption and over any part of
+    the widget that has no tooltip of its own.
+    """
     container = QWidget()
     layout = QVBoxLayout(container)
     layout.setContentsMargins(0, 0, 0, 0)
@@ -484,7 +503,7 @@ def labelled(text: str, widget: QWidget, *, tip: str = "") -> QWidget:
     layout.addWidget(caption)
     layout.addWidget(widget)
     if tip:
-        layout.addWidget(hint(tip))
+        set_tip(container, tip)
     return container
 
 

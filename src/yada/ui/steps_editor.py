@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from ..config import TransformStep
 from ..pipeline.transform import DEFAULT_SYSTEM_PROMPT, current_prompt
-from .widgets import PromptEditor, error_label, hint, labelled
+from .widgets import PromptEditor, error_label, hint, labelled, set_tip
 
 STEP_LABELS = {
     "prompt_transform": "AI cleanup",
@@ -128,11 +128,10 @@ class StepsEditor(QWidget):
         fr_layout.addWidget(labelled("Replace with", self.replace_field))
         fr_layout.addWidget(self.regex_box)
         fr_layout.addWidget(self.regex_error)
-        fr_layout.addWidget(
-            hint(
-                "Runs on your machine and costs nothing, so it is the reliable way to fix a "
-                "spelling a model keeps getting wrong."
-            )
+        set_tip(
+            self.fr_enabled,
+            "Runs on your machine and costs nothing: the reliable fix for a spelling a model "
+            "keeps getting wrong.",
         )
         fr_layout.addStretch(1)
 

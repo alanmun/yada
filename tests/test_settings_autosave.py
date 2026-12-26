@@ -388,13 +388,33 @@ def test_windows_picker_preserves_a_missing_selection_without_listing_it(window,
 def test_no_windows_advice_on_other_platforms(window):
     import sys
 
-    from PySide6.QtWidgets import QLabel
+    from PySide6.QtWidgets import QLabel, QWidget
 
     if sys.platform == "win32":
         pytest.skip("Windows text belongs on Windows")
     texts = [label.text() for label in window.findChildren(QLabel)]
-    texts += [w.toolTip() for w in window.findChildren(QLabel)]
+    # Every widget, not only labels: explanations live on tooltips now.
+    texts += [w.toolTip() for w in window.findChildren(QWidget)]
     assert not [t for t in texts if "Windows" in t]
+
+
+def test_explanations_are_on_hover_not_on_the_page(window):
+    """What a setting does is a tooltip. Only status, warnings and empty states are printed."""
+    from PySide6.QtWidgets import QLabel
+
+    from yada.ui.widgets import HintLabel
+
+    assert "ready the instant you stop talking" in window.stt_streaming.toolTip()
+    assert "clipping" in window.mic_test.toolTip()
+    printed = " ".join(label.text() for label in window.findChildren(QLabel))
+    assert "ready the instant you stop talking" not in printed
+    # Wrapped as rich text, or Qt puts the whole explanation on one line.
+    assert window.stt_streaming.toolTip().startswith("<qt>")
+    # The standing hints that remain are short: an empty state or a one-line status.
+    standing = [
+        h.text() for h in window.findChildren(HintLabel) if h.text() and not h.isHidden()
+    ]
+    assert not [t for t in standing if len(t) > 140], standing
 
 
 def test_a_refused_mic_test_does_not_leave_its_reason_behind(window):

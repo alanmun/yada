@@ -31,6 +31,10 @@ def _all_text(widget) -> str:
     parts += [b.text() for b in widget.findChildren(QAbstractButton)]
     for combo in widget.findChildren(QComboBox):
         parts += [combo.itemText(i) for i in range(combo.count())]
+    # Explanations are tooltips, so what a platform is told includes what it sees on hover.
+    from PySide6.QtWidgets import QWidget
+
+    parts += [w.toolTip() for w in widget.findChildren(QWidget) if w.toolTip()]
     return "\n".join(parts)
 
 

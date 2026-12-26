@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..pipeline.recordings import Recording
-from .widgets import hint
+from .widgets import hint, set_tip
 
 # Position updates often enough for the scrubber to look continuous, rarely enough to
 # cost nothing.
@@ -309,17 +309,14 @@ class RecordingsPane(QWidget):
         button_holder = QWidget()
         button_holder.setLayout(buttons)
 
-        layout = QVBoxLayout(self)
-        layout.addWidget(
-            hint(
-                "yada keeps your most recent recordings so that a transcription which "
-                "fails — a dropped connection, usually — can be tried again instead of "
-                "said again. Hold the dictation shortcut for three seconds to retry the "
-                "newest one without opening this window.\n\n"
-                "These are audio files of what you dictated, kept on this machine only. "
-                "How many to keep is on the System tab, and 0 keeps none."
-            )
+        set_tip(
+            self._list_box,
+            "Audio of your recent dictations, kept on this machine only, so a failed "
+            "transcription can be tried again. Hold the dictation shortcut for three seconds "
+            "to retry the newest one.\n\n"
+            "How many to keep is on the System tab.",
         )
+        layout = QVBoxLayout(self)
         layout.addWidget(self.status)
         layout.addWidget(self._list_box)
         layout.addWidget(button_holder)
