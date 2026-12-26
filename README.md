@@ -4,7 +4,8 @@
 
 Press a shortcut, speak, get text. Optionally use transformations to have an LLM clean it up first. 
 
-For Windows and Linux: Lives in the system tray on Windows 11 and KDE Plasma.
+For Windows 11 and Linux with KDE Plasma, where it lives in the system tray. Other Linux
+desktops may work, but none has been tested.
 
 Have more to say? Press the shortcut to record again immediately, even while the previous
 dictation is still transcribing or cleaning up. Results are delivered in the order you

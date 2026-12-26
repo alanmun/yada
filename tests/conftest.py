@@ -24,3 +24,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if os.environ.get("YADA_E2E") != "1":
     for _name in ("XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "WAYLAND_DISPLAY"):
         os.environ.pop(_name, None)
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_real_sound_server(monkeypatch):
+    """The microphone list must not depend on the machine running the tests."""
+    from yada.audio import capture
+
+    monkeypatch.setattr(capture, "_pactl", lambda *args: None)

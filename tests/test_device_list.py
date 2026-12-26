@@ -362,3 +362,102 @@ def test_no_rescan_while_another_stream_is_open(monkeypatch):
     third.start()
     assert state["rescans"] == 2
     third.stop()
+
+
+# A PipeWire desktop whose only microphone is a network source. ALSA shows the sound
+# card's empty jacks and the server's own two devices, and no microphone the user owns.
+LINUX_PIPEWIRE = [
+    {
+        "name": "HD-Audio Generic: ALC1220 Analog (hw:1,0)",
+        "max_input_channels": 2,
+        "default_samplerate": 44100.0,
+        "hostapi": 0,
+    },
+    {"name": "pipewire", "max_input_channels": 128, "default_samplerate": 44100.0, "hostapi": 0},
+    {"name": "default", "max_input_channels": 128, "default_samplerate": 44100.0, "hostapi": 0},
+]
+PACTL_SOURCES = """[
+ {"name": "yoga-microphone", "description": "Yoga microphone", "monitor_source": "",
+  "properties": {"media.class": "Audio/Source"}},
+ {"name": "yoga-speakers.monitor", "description": "Monitor of Yoga speakers",
+  "monitor_source": "yoga-speakers", "properties": {"device.class": "monitor"}},
+ {"name": "alsa_input.usb-webcam", "description": "Webcam", "monitor_source": "",
+  "properties": {}}
+]"""
+
+
+def _fake_pactl(monkeypatch, listing=PACTL_SOURCES, default="yoga-microphone"):
+    def pactl(*args):
+        return listing if "list" in args else default + "\n"
+
+    monkeypatch.setattr(capture, "_pactl", pactl)
+
+
+def test_linux_lists_the_sound_servers_microphones_by_their_own_names(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    _fake_sounddevice(monkeypatch, LINUX_PIPEWIRE, ["ALSA"])
+    _fake_pactl(monkeypatch)
+    devices = capture.list_input_devices()
+    assert [(d.name, d.source, d.is_default) for d in devices] == [
+        ("Yoga microphone", "yoga-microphone", True),
+        ("Webcam", "alsa_input.usb-webcam", False),
+    ], "the names the desktop shows: no sound-card jacks, no monitors, no 'pipewire'"
+    assert {d.index for d in devices} == {1}, "each is opened through the server's device"
+
+
+@pytest.mark.parametrize("listing", [None, "not json", "[]"])
+def test_linux_without_a_sound_server_still_lists_alsa_devices(monkeypatch, listing):
+    monkeypatch.setattr(sys, "platform", "linux")
+    _fake_sounddevice(monkeypatch, LINUX_PIPEWIRE, ["ALSA"])
+    _fake_pactl(monkeypatch, listing=listing)
+    assert [d.name for d in capture.list_input_devices()] == [
+        d["name"] for d in LINUX_PIPEWIRE
+    ]
+
+
+def test_recording_targets_the_chosen_sound_server_microphone(monkeypatch):
+    import os
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("PIPEWIRE_ALSA", raising=False)
+    monkeypatch.setenv("PULSE_SOURCE", "the-users-own")
+    _fake_pactl(monkeypatch)
+    opened = []
+
+    class FakeSd:
+        class default:
+            device = (2, None)
+
+        @staticmethod
+        def query_devices(index=None, kind=None):
+            return LINUX_PIPEWIRE if index is None else LINUX_PIPEWIRE[index]
+
+        @staticmethod
+        def query_hostapis():
+            return [{"name": "ALSA"}]
+
+        @staticmethod
+        def InputStream(**kwargs):
+            opened.append(
+                (kwargs["device"], os.environ.get("PIPEWIRE_ALSA"), os.environ.get("PULSE_SOURCE"))
+            )
+            return _FakeStream(**kwargs, ok_rates={44100})
+
+    monkeypatch.setitem(sys.modules, "sounddevice", FakeSd)
+    monkeypatch.setattr(capture.AudioCapture, "_make_resampler", lambda self, rate: None)
+
+    mic = capture.AudioCapture(lambda _: None, device="Webcam")
+    mic.start()
+    assert opened == [
+        (1, '{ target.object = "alsa_input.usb-webcam" }', "alsa_input.usb-webcam")
+    ], "the server's device, told which microphone to use"
+    assert mic.substitution is None
+    assert "PIPEWIRE_ALSA" not in os.environ, "nothing else yada opens may inherit the target"
+    assert os.environ["PULSE_SOURCE"] == "the-users-own"
+    mic.stop()
+
+    opened.clear()
+    system_default = capture.AudioCapture(lambda _: None)
+    system_default.start()
+    assert opened == [(None, None, "the-users-own")], "System default is left to the server"
+    system_default.stop()

@@ -12,11 +12,14 @@ handed the same buffer and none of them care.
 from __future__ import annotations
 
 import dataclasses
+import json
+import os
 import re
+import subprocess
 import sys
 import threading
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
 import numpy as np
@@ -43,6 +46,9 @@ class DeviceInfo:
     default_samplerate: float
     is_default: bool = False
     hostapi: str = ""
+    # The sound server's own name for this microphone, when it is reached through the
+    # server rather than opened as a PortAudio device. `index` is then the route in.
+    source: str = ""
 
 
 _WASAPI = "Windows WASAPI"
@@ -53,6 +59,126 @@ _MME_NAME_LIMIT = 31
 
 def _device_key(name: str) -> str:
     return " ".join(name.split()).lower()
+
+
+def _host_environment() -> dict[str, str]:
+    """The environment for a host program, without the packaged build's library path."""
+    env = dict(os.environ)
+    if getattr(sys, "frozen", False):
+        # PyInstaller points LD_LIBRARY_PATH at its bundle and keeps the original here.
+        original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        env.pop("LD_LIBRARY_PATH", None)
+        if original:
+            env["LD_LIBRARY_PATH"] = original
+    return env
+
+
+def _pactl(*args: str) -> str | None:
+    try:
+        return subprocess.run(
+            ["pactl", *args],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=True,
+            env=_host_environment(),
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _sound_server_sources() -> list[tuple[str, str, bool]]:
+    """The microphones PipeWire or PulseAudio offers: (name, description, is default).
+
+    These are what the desktop's own sound settings list. Empty when there is no such
+    server, or no `pactl` new enough to describe it in JSON.
+    """
+    listing = _pactl("--format=json", "list", "sources")
+    if listing is None:
+        return []
+    try:
+        sources = json.loads(listing)
+    except ValueError:
+        return []
+    default = (_pactl("get-default-source") or "").strip()
+    found: list[tuple[str, str, bool]] = []
+    for source in sources if isinstance(sources, list) else []:
+        if not isinstance(source, dict):
+            continue
+        name = str(source.get("name") or "")
+        props = source.get("properties")
+        props = props if isinstance(props, dict) else {}
+        # A monitor is what a speaker is playing, not a microphone.
+        if not name or source.get("monitor_source") or props.get("device.class") == "monitor":
+            continue
+        found.append((name, str(source.get("description") or name), name == default))
+    return found
+
+
+# The ALSA devices that hand a stream to the sound server, best first.
+_SERVER_ROUTES = ("pipewire", "pulse", "default")
+
+
+def _sound_server_inputs(devices, hostapis: list[str]) -> list[DeviceInfo]:
+    """The sound server's microphones, each opened through the server's ALSA device.
+
+    PortAudio's own list on Linux is ALSA's: every jack of every sound card, plugged in or
+    not, plus "pipewire" and "default". None of those is a name the user knows, and a
+    microphone that exists only in the sound server (Bluetooth, network, virtual) is not
+    there at all.
+    """
+    routes: dict[str, int] = {}
+    for idx, dev in enumerate(devices):
+        api_index = int(dev.get("hostapi", -1))
+        hostapi = hostapis[api_index] if 0 <= api_index < len(hostapis) else ""
+        if hostapi == "ALSA" and int(dev.get("max_input_channels", 0)) > 0:
+            routes.setdefault(str(dev.get("name", "")), idx)
+    route = next((routes[name] for name in _SERVER_ROUTES if name in routes), None)
+    if route is None:
+        return []
+    rate = float(devices[route].get("default_samplerate") or 0.0)
+    by_name: dict[str, DeviceInfo] = {}
+    for name, description, is_default in _sound_server_sources():
+        key = _device_key(description)
+        if key in by_name and not is_default:
+            continue
+        by_name[key] = DeviceInfo(
+            index=route,
+            name=description,
+            channels=1,
+            default_samplerate=rate,
+            is_default=is_default,
+            hostapi="ALSA",
+            source=name,
+        )
+    return list(by_name.values())
+
+
+@contextmanager
+def _routed_to(source: str) -> Iterator[None]:
+    """Open streams on one sound-server source rather than the server's default.
+
+    The server's ALSA plugins take their target from the environment when a stream opens.
+    PIPEWIRE_ALSA reaches only PipeWire's ALSA plugin and PULSE_SOURCE only recording
+    streams, so a chime that starts meanwhile is unaffected. Caller holds _streams_lock.
+    """
+    if not source:
+        yield
+        return
+    wanted = {
+        "PIPEWIRE_ALSA": f"{{ target.object = {json.dumps(source)} }}",
+        "PULSE_SOURCE": source,
+    }
+    before = {key: os.environ.get(key) for key in wanted}
+    os.environ.update(wanted)
+    try:
+        yield
+    finally:
+        for key, value in before.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def list_input_devices() -> list[DeviceInfo]:
@@ -73,6 +199,9 @@ def list_input_devices() -> list[DeviceInfo]:
         hostapis = [str(api.get("name", "")) for api in apis]
     except Exception as exc:
         raise AudioDeviceError(f"Could not enumerate audio devices: {exc}") from exc
+
+    if sys.platform.startswith("linux") and (served := _sound_server_inputs(devices, hostapis)):
+        return served
 
     windows = sys.platform == "win32"
     is_loopback = None
@@ -193,8 +322,10 @@ def find_input_device_name(name: str, available: list[str]) -> str | None:
     return next((candidate for candidate in available if without_slot(candidate) == bare), None)
 
 
-def resolve_device(name: str | None, *, devices: list[DeviceInfo] | None = None) -> int | None:
-    """Map a stored device name back to an index.
+def find_device(
+    name: str | None, *, devices: list[DeviceInfo] | None = None
+) -> DeviceInfo | None:
+    """Map a stored device name back to the device it names now.
 
     Names are stored rather than indices because indices are reassigned when hardware is
     plugged or unplugged -- storing an index means a headset move silently records from the
@@ -206,7 +337,13 @@ def resolve_device(name: str | None, *, devices: list[DeviceInfo] | None = None)
     if devices is None:
         devices = list_input_devices()
     current = find_input_device_name(name, [dev.name for dev in devices])
-    return next((dev.index for dev in devices if dev.name == current), None)
+    return next((dev for dev in devices if dev.name == current), None)
+
+
+def resolve_device(name: str | None, *, devices: list[DeviceInfo] | None = None) -> int | None:
+    """The PortAudio index for a stored device name, or None for the system default."""
+    device = find_device(name, devices=devices)
+    return device.index if device is not None else None
 
 
 # Streams this process has open. PortAudio can only re-scan devices by shutting down and
@@ -285,7 +422,9 @@ class AudioCapture:
             except Exception as exc:
                 raise AudioDeviceError(f"Could not reach the audio system: {exc}") from exc
             windows_devices = list_input_devices() if sys.platform == "win32" else None
-            index = resolve_device(self._device_name, devices=windows_devices)
+            chosen = find_device(self._device_name, devices=windows_devices)
+            index = chosen.index if chosen is not None else None
+            source = chosen.source if chosen is not None else ""
             self.substitution = (
                 f"Your microphone ({self._device_name}) is not connected, so this used the "
                 "system default instead."
@@ -315,31 +454,32 @@ class AudioCapture:
             native = int(info["default_samplerate"])
             rates = [native] + [r for r in (48_000, 44_100, 32_000, 16_000) if r != native]
             first_error: Exception | None = None
-            for rate in rates:
-                try:
-                    stream = sd.InputStream(
-                        device=index,
-                        channels=self._channels,
-                        samplerate=rate,
-                        blocksize=self._blocksize,
-                        dtype="float32",
-                        callback=self._callback,
-                    )
-                except Exception as exc:  # noqa: BLE001 - sounddevice raises PortAudioError or ValueError; try the next rate
-                    first_error = first_error or exc
-                    continue
-                self._in_rate = rate
-                self._resampler = self._make_resampler(rate)
-                try:
-                    stream.start()
-                except Exception as exc:
-                    with suppress(Exception):
-                        stream.close()
-                    self._stream = None
-                    raise AudioDeviceError(f"Could not start recording: {exc}") from exc
-                self._stream = stream
-                _open_streams += 1
-                return
+            with _routed_to(source):
+                for rate in rates:
+                    try:
+                        stream = sd.InputStream(
+                            device=index,
+                            channels=self._channels,
+                            samplerate=rate,
+                            blocksize=self._blocksize,
+                            dtype="float32",
+                            callback=self._callback,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - sounddevice raises PortAudioError or ValueError; try the next rate
+                        first_error = first_error or exc
+                        continue
+                    self._in_rate = rate
+                    self._resampler = self._make_resampler(rate)
+                    try:
+                        stream.start()
+                    except Exception as exc:
+                        with suppress(Exception):
+                            stream.close()
+                        self._stream = None
+                        raise AudioDeviceError(f"Could not start recording: {exc}") from exc
+                    self._stream = stream
+                    _open_streams += 1
+                    return
             self._stream = None
             raise AudioDeviceError(f"Could not start recording: {first_error}") from first_error
 
