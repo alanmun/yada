@@ -410,9 +410,16 @@ def test_explanations_are_on_hover_not_on_the_page(window):
     assert "ready the instant you stop talking" not in printed
     # Wrapped as rich text, or Qt puts the whole explanation on one line.
     assert window.stt_streaming.toolTip().startswith("<qt>")
-    # The standing hints that remain are short: an empty state or a one-line status.
+    # The standing hints that remain are short: an empty state or a one-line status. The
+    # exception is a session that cannot paste at all (CI, for one), where the reason and
+    # the fix are printed on purpose.
+    from yada.output import create_paste_backend
+
+    cannot_paste = create_paste_backend().describe()
     standing = [
-        h.text() for h in window.findChildren(HintLabel) if h.text() and not h.isHidden()
+        h.text()
+        for h in window.findChildren(HintLabel)
+        if h.text() and not h.isHidden() and h.text() != cannot_paste
     ]
     assert not [t for t in standing if len(t) > 140], standing
 
